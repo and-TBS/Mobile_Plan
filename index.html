@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Pianificatore Itinerari</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body, html { height: 100%; margin: 0; overflow: hidden; }
+        #map { height: 100%; width: 100%; }
+        /* Ottimizzazione Mobile: Mappa sopra (60%), controlli sotto (40%) */
+        @media (max-width: 768px) {
+            body { flex-direction: column-reverse; }
+            aside { height: 40%; width: 100%; border-top: 1px solid #ddd; }
+            main { height: 60%; }
+        }
+        /* Layout Desktop: Mappa a destra, barra laterale a sinistra */
+        @media (min-width: 769px) {
+            aside { width: 320px; border-right: 1px solid #ddd; }
+        }
+    </style>
+</head>
+<body class="flex h-screen w-screen">
+    <aside class="p-4 bg-white shadow-2xl z-[1000] flex flex-col overflow-hidden">
+        <h1 class="text-lg font-bold text-emerald-700 mb-3 text-center md:text-left">Pianificatore</h1>
+        <div class="mb-3 shrink-0">
+            <input id="origin" class="w-full p-4 bg-gray-50 border rounded-2xl text-sm outline-emerald-500" placeholder="Punto di partenza (es. Bari)...">
+        </div>
+        <div class="flex gap-2 mb-3 shrink-0">
+            <input id="destination" class="flex-1 p-4 bg-gray-50 border rounded-2xl text-sm outline-emerald-500" placeholder="Destinazione...">
+            <button id="addBtn" class="bg-emerald-600 text-white px-6 rounded-2xl font-bold text-xl">+</button>
+        </div>
+        <div id="list" class="flex-1 overflow-y-auto space-y-2 pr-1"></div>
+    </aside>
+    <main class="flex-1 relative bg-gray-100">
+        <div id="map"></div>
+    </main>
+
+    <script>
+        const map = L.map('map').setView([41.87, 12.56], 6);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap' }).addTo(map);
+
+        let originData = null;
+        let destinations = [];
+
+        document.getElementById('origin').addEventListener('blur', async (e) => {
+            const query = e.target.value;
+            if(!query) return;
+            const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=1`);
+            const data = await res.json();
+            if(data.features?.length > 0) {
+                const [lon, lat] = data.features[0].geometry.coordinates;
+                originData = { lat, lon };
+                map.setView([lat, lon], 10);
+                L.marker([lat, lon]).addTo(map).bindPopup("Partenza: " + query);
+            }
+        });
+
+        document.getElementById('addBtn').addEventListener('click', async () => {
+            if(!originData) return alert("Imposta prima il punto di partenza");
+            const destName = document.getElementById('destination').value;
+            if(!destName) return;
+
+            const res = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(destName)}&limit=1`);
+            const data = await res.json();
+            if(data.features?.length > 0) {
+                const [dLon, dLat] = data.features[0].geometry.coordinates;
+                const routeUrl = `https://router.project-osrm.org/route/v1/driving/${originData.lon},${originData.lat};${dLon},${dLat}?overview=full&geometries=geojson`;
+                const routeRes = await fetch(routeUrl);
+                const routeData = await routeRes.json();
+
+                if(routeData.routes?.length > 0) {
+                    const route = routeData.routes[0];
+                    const km = (route.distance / 1000).toFixed(1);
+                    const min = Math.round(route.duration / 60);
+                    const pathColor = '#' + Math.floor(Math.random()*16777215).toString(16);
+
+                    const marker = L.marker([dLat, dLon]).addTo(map);
+                    const polyline = L.polyline(route.geometry.coordinates.map(c => [c[1], c[0]]), { color: pathColor, weight: 6 }).addTo(map)
+                                     .bindTooltip(`${destName}: ${km}km`, { sticky: true });
+
+                    const id = Date.now();
+                    destinations.push({ id, marker, polyline });
+
+                    const list = document.getElementById('list');
+                    const div = document.createElement('div');
+                    div.id = `item-${id}`;
+                    div.className = "p-4 border rounded-2xl bg-white flex justify-between items-center text-sm shadow-sm";
+                    div.innerHTML = `<div><p class="font-bold text-emerald-900">${destName}</p><p class="text-xs text-gray-500">${km}km • ${min}min</p></div>
+                                     <button onclick="removeDest(${id})" class="text-red-500 p-3 hover:bg-red-50 rounded-xl">✕</button>`;
+                    list.appendChild(div);
+                    document.getElementById('destination').value = '';
+                }
+            }
+        });
+
+        window.removeDest = (id) => {
+            const item = destinations.find(d => d.id === id);
+            if(item) {
+                map.removeLayer(item.marker);
+                map.removeLayer(item.polyline);
+                document.getElementById(`item-${id}`).remove();
+                destinations = destinations.filter(d => d.id !== id);
+            }
+        };
+    </script>
+</body>
+</html>
